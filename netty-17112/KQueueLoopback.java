@@ -29,6 +29,20 @@ public final class KQueueLoopback {
         if ("disabled".equals(args[0]) && !KQueue.unavailabilityCause().getMessage().contains("noNative")) {
             throw new AssertionError("Did not honor the runtime-only disable flag", KQueue.unavailabilityCause());
         }
+        if ("missing".equals(args[0])) {
+            Throwable cause = KQueue.unavailabilityCause();
+            cause.printStackTrace(System.out);
+            boolean missingLibrary = false;
+            for (Throwable cursor = cause; cursor != null; cursor = cursor.getCause()) {
+                if (cursor.getMessage() != null
+                        && cursor.getMessage().contains("could not load a native library: netty_transport_native_kqueue")) {
+                    missingLibrary = true;
+                }
+            }
+            if (!missingLibrary) {
+                throw new AssertionError("Expected an actual missing kqueue library", cause);
+            }
+        }
         MultiThreadIoEventLoopGroup group = new MultiThreadIoEventLoopGroup(1,
                 available ? KQueueIoHandler.newFactory() : NioIoHandler.newFactory());
         try {

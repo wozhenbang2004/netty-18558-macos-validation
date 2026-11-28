@@ -21,7 +21,8 @@ cp native-image.properties "results/$prop"
 cp "$base" "$patched"
 jar --update --file "$patched" -C results "$prop"
 shared="$(find "$PWD/jars" -type f ! -name 'netty-transport-classes-kqueue-*' ! -name 'netty-transport-native-kqueue-*' -print | paste -sd: -)"
-javac -cp "$base:$lib:$shared" -d classes KQueueLoopback.java
+javac -cp "$base:$lib:$shared" -d classes KQueueLoopback.java KQueueInitProbe.java
+mkdir -p "$PWD/results/empty-library-path"
 for variant in baseline patched; do
   c="$base"
   if [ "$variant" = patched ]; then c="$patched"; fi
@@ -30,13 +31,10 @@ for variant in baseline patched; do
     mkdir -p "$out"
     cp="$PWD/classes:$c:$shared"
     if [ "$mode" = present ]; then cp="$cp:$lib"; fi
-    # Deliberately enable build-time init on the parent package for both variants.
-    # The unrelated overrides match the Linux controlled comparison.
+    # Full I/O uses the default initialization policy; allow embedding the classifier resource when present.
     if ! (cd "$out"; native-image -Ob --no-fallback --parallelism=2 -J-Xmx2500m \
          -H:+UnlockExperimentalVMOptions -H:+PrintClassInitialization \
          "-H:IncludeResources=META-INF/native/.*kqueue.*" \
-         --initialize-at-build-time=io.netty.channel,io.netty.util.internal.logging \
-         --initialize-at-run-time=io.netty.channel.socket.nio,io.netty.channel.ChannelHandlerMask,io.netty.channel.DefaultChannelId \
          -cp "$cp" -o probe KQueueLoopback) >"$out/build.log" 2>&1; then
       printf 'BUILD FAILED %s %s\n' "$variant" "$mode"
       tail -25 "$out/build.log"
@@ -45,8 +43,10 @@ for variant in baseline patched; do
     fi
     if [ "$mode" = present ]; then cases="native disabled"; else cases=missing; fi
     for test_case in $cases; do
-      if "$out/probe" "$test_case" >"$out/$test_case.log" 2>&1; then
+      if env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH "$out/probe" \
+           "-Djava.library.path=$PWD/results/empty-library-path" "$test_case" >"$out/$test_case.log" 2>&1; then
         printf 'PASS %s %s %s\n' "$variant" "$mode" "$test_case"
+        cat "$out/$test_case.log"
       else
         printf 'RUN FAILED %s %s %s\n' "$variant" "$mode" "$test_case"
         cat "$out/$test_case.log"
@@ -54,5 +54,33 @@ for variant in baseline patched; do
       fi
     done
   done
+done
+# An independent small probe compares initialization timing without bringing up the Netty pipeline.
+for variant in baseline patched; do
+  c="$base"
+  if [ "$variant" = patched ]; then c="$patched"; fi
+  out="$PWD/results/$variant/timing"
+  mkdir -p "$out"
+  cp="$PWD/classes:$c:$shared"
+  if ! (cd "$out"; native-image -Ob --no-fallback --parallelism=2 -J-Xmx2500m \
+          -H:+UnlockExperimentalVMOptions -H:+PrintClassInitialization \
+          --initialize-at-build-time=io.netty.channel,io.netty.util.internal.logging \
+          --initialize-at-run-time=io.netty.channel.socket.nio,io.netty.channel.ChannelHandlerMask,io.netty.channel.DefaultChannelId \
+          -cp "$cp" -o timing KQueueInitProbe) >"$out/build.log" 2>&1; then
+    printf 'TIMING BUILD FAILED %s\n' "$variant"
+    tail -45 "$out/build.log"
+    bad=1
+    continue
+  fi
+  grep -h '^io.netty.channel.kqueue.KQueue,' "$out"/reports/class_initialization_report*.csv || true
+  if env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH "$out/timing" \
+       "-Djava.library.path=$PWD/results/empty-library-path" >"$out/run.log" 2>&1; then
+    printf 'TIMING PASS %s\n' "$variant"
+    if [ "$variant" = baseline ]; then bad=1; fi
+  else
+    printf 'TIMING RUN FAILED %s\n' "$variant"
+    if [ "$variant" = patched ] || ! grep -q 'KQueue did not read the runtime noNative setting' "$out/run.log"; then bad=1; fi
+  fi
+  cat "$out/run.log"
 done
 exit "${bad:-0}"
