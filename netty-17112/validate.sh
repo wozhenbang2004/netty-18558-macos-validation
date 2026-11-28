@@ -21,7 +21,27 @@ cp native-image.properties "results/$prop"
 cp "$base" "$patched"
 jar --update --file "$patched" -C results "$prop"
 shared="$(find "$PWD/jars" -type f ! -name 'netty-transport-classes-kqueue-*' ! -name 'netty-transport-native-kqueue-*' -print | paste -sd: -)"
-javac -cp "$base:$lib:$shared" -d classes KQueueLoopback.java KQueueInitProbe.java
+cat > KQueueDiagnostic.java <<'JAVA'
+public final class KQueueDiagnostic {
+    public static void main(String[] args) {
+        try {
+            KQueueLoopback.main(args);
+        } catch (Throwable failure) {
+            for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+                System.err.println(cause.getClass().getName());
+                System.err.println(cause.getMessage());
+                for (Throwable suppressed : cause.getSuppressed()) {
+                    System.err.print("Suppressed: ");
+                    System.err.println(suppressed.getClass().getName());
+                    System.err.println(suppressed.getMessage());
+                }
+            }
+            System.exit(1);
+        }
+    }
+}
+JAVA
+javac -cp "$base:$lib:$shared" -d classes KQueueLoopback.java KQueueInitProbe.java KQueueDiagnostic.java
 mkdir -p "$PWD/results/empty-library-path"
 for variant in baseline patched; do
   c="$base"
@@ -34,8 +54,8 @@ for variant in baseline patched; do
     # Full I/O uses the default initialization policy; allow embedding the classifier resource when present.
     if ! (cd "$out"; native-image -Ob --no-fallback --parallelism=2 -J-Xmx2500m \
          -H:+UnlockExperimentalVMOptions -H:+PrintClassInitialization \
-         "-H:IncludeResources=META-INF/native/.*kqueue.*" \
-         -cp "$cp" -o probe KQueueLoopback) >"$out/build.log" 2>&1; then
+         -H:+SharedArenaSupport "-H:IncludeResources=META-INF/native/.*kqueue.*" \
+         -cp "$cp" -o probe KQueueDiagnostic) >"$out/build.log" 2>&1; then
       printf 'BUILD FAILED %s %s\n' "$variant" "$mode"
       tail -25 "$out/build.log"
       if [ "$variant" = patched ]; then bad=1; fi
