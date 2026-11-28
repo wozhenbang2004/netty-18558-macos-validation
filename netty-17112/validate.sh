@@ -42,7 +42,14 @@ public final class KQueueDiagnostic {
 }
 JAVA
 javac -cp "$base:$lib:$shared" -d classes KQueueLoopback.java KQueueInitProbe.java KQueueDiagnostic.java
-mkdir -p "$PWD/results/empty-library-path"
+mkdir -p "$PWD/results/empty-library-path" "$PWD/results/agent-metadata"
+# Collect only from the ordinary JVM on the packaged native-transport path.
+java --enable-native-access=ALL-UNNAMED \
+  "-agentlib:native-image-agent=config-output-dir=$PWD/results/agent-metadata" \
+  -cp "$PWD/classes:$base:$lib:$shared" KQueueDiagnostic native
+test -s "$PWD/results/agent-metadata/reachability-metadata.json" || \
+  test -s "$PWD/results/agent-metadata/jni-config.json"
+find "$PWD/results/agent-metadata" -type f -print
 for variant in baseline patched; do
   c="$base"
   if [ "$variant" = patched ]; then c="$patched"; fi
@@ -50,11 +57,17 @@ for variant in baseline patched; do
     out="$PWD/results/$variant/$mode"
     mkdir -p "$out"
     cp="$PWD/classes:$c:$shared"
-    if [ "$mode" = present ]; then cp="$cp:$lib"; fi
+    extra=()
+    if [ "$mode" = present ]; then
+      cp="$cp:$lib"
+      # Same runtime-generated fixture metadata for both baselines; absent and timing arms are unchanged.
+      extra=("-H:ConfigurationFileDirectories=$PWD/results/agent-metadata")
+    fi
     # Full I/O uses the default initialization policy; allow embedding the classifier resource when present.
     if ! (cd "$out"; native-image -Ob --no-fallback --parallelism=2 -J-Xmx2500m \
          -H:+UnlockExperimentalVMOptions -H:+PrintClassInitialization \
          -H:+SharedArenaSupport "-H:IncludeResources=META-INF/native/.*kqueue.*" \
+         ${extra[@]+"${extra[@]}"} \
          -cp "$cp" -o probe KQueueDiagnostic) >"$out/build.log" 2>&1; then
       printf 'BUILD FAILED %s %s\n' "$variant" "$mode"
       tail -25 "$out/build.log"
