@@ -13,11 +13,19 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: graalvm/setup-graalvm@v1
-        with:
-          distribution: mandrel
-          version: '25.0.1.0-Final'
-          check-for-updates: 'false'
+      - name: Install the exact Mandrel macOS ARM64 release
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/mandrel-java25-macos-aarch64.tar.gz"
+          curl -fsSL --retry 3 https://github.com/graalvm/mandrel/releases/download/mandrel-25.0.1.0-Final/mandrel-java25-macos-aarch64-25.0.1.0-Final.tar.gz -o "$archive"
+          printf '%s  %s\n' 3ca9349ec2f75de4a25bae07f85778cab8cd1085189419dbe0642182ff0ec9a1 "$archive" | shasum -a 256 -c
+          mkdir -p "$RUNNER_TEMP/mandrel"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/mandrel"
+          exe="$(find "$RUNNER_TEMP/mandrel" -path '*/bin/native-image' -print -quit)"
+          test -x "$exe"
+          printf '%s\n' "${exe%/*}" >> "$GITHUB_PATH"
+          printf 'JAVA_HOME=%s\n' "${exe%/bin/native-image}" >> "$GITHUB_ENV"
       - name: Compare original and patched kqueue initialization
         run: bash validate.sh
         working-directory: netty-17112
