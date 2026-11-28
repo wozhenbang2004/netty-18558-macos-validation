@@ -1,0 +1,24 @@
+name: Netty kqueue native-image validation
+
+on:
+  push:
+    branches: [validate-netty-17112]
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          distribution: mandrel
+          version: '25.0.1.0-Final'
+          check-for-updates: 'false'
+      - name: Compare original and patched kqueue initialization
+        run: bash validate.sh
+        working-directory: netty-17112
+        shell: bash
